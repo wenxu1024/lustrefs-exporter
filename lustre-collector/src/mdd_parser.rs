@@ -82,47 +82,52 @@ where
     })
 }
 
-fn mdd_stat<I>() -> impl Parser<I, Output = (Param, MddStat)>
+fn mdd_stat<I>() -> impl Parser<I, Output = (Param, Option<MddStat>)>
 where
     I: Stream<Token = char>,
     I::Error: ParseError<I::Token, I::Range, I::Position>,
 {
     choice(((
         param(CHANGELOG_USERS),
-        (
-            newline(),
-            string("current_index: "),
-            digits(),
-            newline(),
-            table_headers(),
-            newline(),
-            table_rows(),
-        )
-            .map(|(_, _, x, _, _, _, y)| {
-                MddStat::ChangeLog(ChangelogStat {
-                    current_index: x,
-                    users: y,
-                })
-            }),
+        choice((
+            attempt(string("not supported").skip(newline())).map(|_| None),
+            (
+                newline(),
+                attempt(string("current_index: ")).or(attempt(string("current index: "))),
+                digits(),
+                newline(),
+                table_headers(),
+                newline(),
+                table_rows(),
+            )
+                .map(|(_, _, x, _, _, _, y)| {
+                    Some(MddStat::ChangeLog(ChangelogStat {
+                        current_index: x,
+                        users: y,
+                    }))
+                }),
+        )),
     )
         .message("while parsing changelog"),))
 }
 
-pub(crate) fn parse<I>() -> impl Parser<I, Output = Record>
+pub(crate) fn parse<I>() -> impl Parser<I, Output = Option<Record>>
 where
     I: Stream<Token = char>,
     I::Error: ParseError<I::Token, I::Range, I::Position>,
 {
     (target_and_variant(), mdd_stat())
-        .map(|((target, kind), (param, stat))| match stat {
-            MddStat::ChangeLog(value) => TargetStats::Changelog(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
+        .map(|((target, kind), (param, stat))| {
+            stat.map(|stat| match stat {
+                MddStat::ChangeLog(value) => TargetStats::Changelog(TargetStat {
+                    kind,
+                    target,
+                    param,
+                    value,
+                }),
+            })
+            .map(Record::Target)
         })
-        .map(Record::Target)
         .message("while parsing mdd")
 }
 
@@ -137,11 +142,25 @@ mod tests {
     fn test_mdd_stats() {
         static FIXTURE: &str = include_str!("fixtures/mdd.txt");
 
-        let result = many::<Vec<_>, _, _>(parse())
+        let result: (Vec<_>, _) = many::<Vec<_>, _, _>(parse())
             .easy_parse(FIXTURE)
+            .map(|(xs, rest)| (xs.into_iter().flatten().collect::<Vec<_>>(), rest))
             .map_err(|err| err.map_position(|p| p.translate_position(FIXTURE)))
             .unwrap();
 
         assert_debug_snapshot!(result);
+    }
+
+    #[test]
+    fn test_mdd_stats_current_index_with_space() {
+        let x = "mdd.kd6szbmv-MDT0000.changelog_users=\ncurrent index: 3060451\nID    index (idle seconds)\ncl1   3060451 (1727062)\n";
+
+        let result: (Vec<_>, _) = many::<Vec<_>, _, _>(parse())
+            .easy_parse(x)
+            .map(|(xs, rest)| (xs.into_iter().flatten().collect::<Vec<_>>(), rest))
+            .unwrap();
+
+        assert_eq!(result.0.len(), 1);
+        assert_eq!(result.1, "");
     }
 }

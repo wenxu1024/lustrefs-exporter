@@ -50,7 +50,7 @@ where
         mds::parse().map(|x| vec![x]),
         ldlm::parse().map(|x| vec![x]),
         llite::parse().map(|x| vec![x]),
-        mdd_parser::parse().map(|x| vec![x]),
+        mdd_parser::parse().map(|x| x.into_iter().collect()),
         quota::parse().map(|x| vec![x]),
         nodemap::parse().map(|x| vec![x]),
         recovery_status_parser::parse(),
