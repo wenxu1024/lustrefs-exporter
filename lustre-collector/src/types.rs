@@ -595,7 +595,7 @@ pub struct QuotaStatsOsd {
     pub stats: Vec<QuotaStatOsd>,
 }
 
-#[derive(PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, Eq, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum QuotaKind {
     Usr,
     Grp,

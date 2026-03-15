@@ -9,7 +9,15 @@ use crate::{
     nodemap, osd_parser, oss, quota, recovery_status_parser, top_level_parser,
     types::Record,
 };
-use combine::{Parser, Stream, choice, error::ParseError, many};
+use combine::{
+    Parser, Stream, attempt, choice,
+    error::ParseError,
+    many, many1,
+    parser::{
+        char::newline,
+        token::satisfy,
+    },
+};
 
 pub fn params() -> Vec<String> {
     top_level_parser::top_level_params()
@@ -36,7 +44,7 @@ where
     many(choice((
         top_level_parser::parse().map(|x| vec![x]),
         client_count_parser::parse(),
-        osd_parser::parse().map(|x| vec![x]),
+        osd_parser::parse().map(|x| x.into_iter().collect()),
         mgs_parser::parse().map(|x| vec![x]),
         oss::parse().map(|x| vec![x]),
         mds::parse().map(|x| vec![x]),
@@ -46,6 +54,9 @@ where
         quota::parse().map(|x| vec![x]),
         nodemap::parse().map(|x| vec![x]),
         recovery_status_parser::parse(),
+        // Skip unrecognized lines so new/unknown lctl params
+        // don't cause a hard parse failure.
+        attempt(many1::<Vec<_>, _, _>(satisfy(|c| c != '\n')).skip(newline())).map(|_| vec![]),
     )))
     .map(|xs: Vec<_>| xs.into_iter().flatten().collect())
 }

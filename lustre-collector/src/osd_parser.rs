@@ -17,6 +17,26 @@ use combine::{
     stream::{Stream, StreamErrorFor},
 };
 
+/// Parses quota stats, handling the "not supported" response that some
+/// Lustre versions return for quota params on certain targets (e.g. MGS).
+fn quota_or_not_supported<I>(
+    kind: QuotaKind,
+) -> impl Parser<I, Output = Option<OsdStat>>
+where
+    I: Stream<Token = char>,
+    I::Error: ParseError<I::Token, I::Range, I::Position>,
+{
+    choice((
+        attempt(string("not supported").skip(newline())).map(|_| None),
+        quota_stats_osd().map(move |stats| {
+            Some(OsdStat::QuotaStats(QuotaStatsOsd {
+                kind,
+                stats,
+            }))
+        }),
+    ))
+}
+
 pub(crate) const OSD: &str = "osd";
 pub(crate) const FILES_FREE: &str = "filesfree";
 pub(crate) const FILES_TOTAL: &str = "filestotal";
@@ -88,134 +108,129 @@ where
         .message("while parsing target_and_variant")
 }
 
-fn osd_stat<I>() -> impl Parser<I, Output = (Param, OsdStat)>
+fn osd_stat<I>() -> impl Parser<I, Output = (Param, Option<OsdStat>)>
 where
     I: Stream<Token = char>,
     I::Error: ParseError<I::Token, I::Range, I::Position>,
 {
     choice((
-        (param(STATS), stats().map(OsdStat::Stats)),
-        (param(BRW_STATS), brw_stats().map(OsdStat::BrwStats)),
+        (param(STATS), stats().map(OsdStat::Stats))
+            .map(|(p, s)| (p, Some(s))),
+        (param(BRW_STATS), brw_stats().map(OsdStat::BrwStats))
+            .map(|(p, s)| (p, Some(s))),
         (
             param(FILES_FREE),
             digits().skip(newline()).map(OsdStat::FilesFree),
         )
+            .map(|(p, s)| (p, Some(s)))
             .message("while parsing files free"),
         (
             param(FILES_TOTAL),
             digits().skip(newline()).map(OsdStat::FilesTotal),
         )
+            .map(|(p, s)| (p, Some(s)))
             .message("while parsing files total"),
         (
             param(FS_TYPE),
             till_newline().skip(newline()).map(OsdStat::FsType),
         )
+            .map(|(p, s)| (p, Some(s)))
             .message("while parsing fs type"),
         (
             param(KBYTES_AVAIL),
             digits().skip(newline()).map(OsdStat::KBytesAvail),
-        ),
+        )
+            .map(|(p, s)| (p, Some(s))),
         (
             param(KBYTES_FREE),
             digits().skip(newline()).map(OsdStat::KBytesFree),
-        ),
+        )
+            .map(|(p, s)| (p, Some(s))),
         (
             param(KBYTES_TOTAL),
             digits().skip(newline()).map(OsdStat::KBytesTotal),
-        ),
+        )
+            .map(|(p, s)| (p, Some(s))),
         (
             param(QUOTA_ACCT_GRP),
-            quota_stats_osd().map(|stats| {
-                OsdStat::QuotaStats(QuotaStatsOsd {
-                    kind: QuotaKind::Grp,
-                    stats,
-                })
-            }),
+            quota_or_not_supported(QuotaKind::Grp),
         ),
         (
             param(QUOTA_ACCT_PRJ),
-            quota_stats_osd().map(|stats| {
-                OsdStat::QuotaStats(QuotaStatsOsd {
-                    kind: QuotaKind::Prj,
-                    stats,
-                })
-            }),
+            quota_or_not_supported(QuotaKind::Prj),
         ),
         (
             param(QUOTA_ACCT_USR),
-            quota_stats_osd().map(|stats| {
-                OsdStat::QuotaStats(QuotaStatsOsd {
-                    kind: QuotaKind::Usr,
-                    stats,
-                })
-            }),
+            quota_or_not_supported(QuotaKind::Usr),
         ),
     ))
 }
 
-pub(crate) fn parse<I>() -> impl Parser<I, Output = Record>
+pub(crate) fn parse<I>() -> impl Parser<I, Output = Option<Record>>
 where
     I: Stream<Token = char>,
     I::Error: ParseError<I::Token, I::Range, I::Position>,
 {
     (target_and_variant(), osd_stat())
-        .map(|((target, kind), (param, stat))| match stat {
-            OsdStat::Stats(value) => TargetStats::Stats(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::FilesFree(value) => TargetStats::FilesFree(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::FilesTotal(value) => TargetStats::FilesTotal(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::FsType(value) => TargetStats::FsType(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::KBytesAvail(value) => TargetStats::KBytesAvail(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::KBytesFree(value) => TargetStats::KBytesFree(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::KBytesTotal(value) => TargetStats::KBytesTotal(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::BrwStats(value) => TargetStats::BrwStats(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
-            OsdStat::QuotaStats(value) => TargetStats::QuotaStatsOsd(TargetStat {
-                kind,
-                target,
-                param,
-                value,
-            }),
+        .map(|((target, kind), (param, stat))| {
+            stat.map(|stat| match stat {
+                OsdStat::Stats(value) => TargetStats::Stats(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::FilesFree(value) => TargetStats::FilesFree(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::FilesTotal(value) => TargetStats::FilesTotal(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::FsType(value) => TargetStats::FsType(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::KBytesAvail(value) => TargetStats::KBytesAvail(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::KBytesFree(value) => TargetStats::KBytesFree(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::KBytesTotal(value) => TargetStats::KBytesTotal(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::BrwStats(value) => TargetStats::BrwStats(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+                OsdStat::QuotaStats(value) => TargetStats::QuotaStatsOsd(TargetStat {
+                    kind,
+                    target: target.clone(),
+                    param: param.clone(),
+                    value,
+                }),
+            })
         })
-        .map(Record::Target)
+        .map(|x| x.map(Record::Target))
         .message("while parsing osd")
 }
 
@@ -230,8 +245,9 @@ mod tests {
     fn test_osd_stats() {
         static FIXTURE: &str = include_str!("fixtures/osd.txt");
 
-        let result = many::<Vec<_>, _, _>(parse())
+        let result: (Vec<_>, _) = many::<Vec<_>, _, _>(parse())
             .easy_parse(FIXTURE)
+            .map(|(xs, rest)| (xs.into_iter().flatten().collect::<Vec<_>>(), rest))
             .map_err(|err| err.map_position(|p| p.translate_position(FIXTURE)))
             .unwrap();
 
@@ -242,11 +258,26 @@ mod tests {
     fn test_osd_active_stats() {
         static FIXTURE: &str = include_str!("fixtures/osd_active.txt");
 
-        let result = many::<Vec<_>, _, _>(parse())
+        let result: (Vec<_>, _) = many::<Vec<_>, _, _>(parse())
             .easy_parse(FIXTURE)
+            .map(|(xs, rest)| (xs.into_iter().flatten().collect::<Vec<_>>(), rest))
             .map_err(|err| err.map_position(|p| p.translate_position(FIXTURE)))
             .unwrap();
 
         assert_debug_snapshot!(result);
+    }
+
+    #[test]
+    fn test_quota_not_supported() {
+        let x = "osd-ldiskfs.MGS.quota_slave.acct_project=not supported\nosd-ldiskfs.MGS.filesfree=32531\n";
+
+        let result: (Vec<_>, _) = many::<Vec<_>, _, _>(parse())
+            .easy_parse(x)
+            .map(|(xs, rest)| (xs.into_iter().flatten().collect::<Vec<_>>(), rest))
+            .unwrap();
+
+        // The "not supported" line should be skipped, only filesfree parsed
+        assert_eq!(result.0.len(), 1);
+        assert_eq!(result.1, "");
     }
 }
